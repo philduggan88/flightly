@@ -1187,17 +1187,22 @@ const PP = { year: 'all', q: '' };
 
 const store = {
   ok: true,
+  mem: null,
   read() {
+    if (this.mem) return this.mem; // authoritative overlay after a failed write
     try { return JSON.parse(localStorage.getItem('flightly-log') || '[]'); }
-    catch (e) { this.ok = false; return this.mem || []; }
+    catch (e) { this.ok = false; return []; }
   },
   write(list) {
-    try { localStorage.setItem('flightly-log', JSON.stringify(list)); }
-    catch (e) { this.ok = false; this.mem = list; }
+    try { localStorage.setItem('flightly-log', JSON.stringify(list)); this.ok = true; this.mem = null; }
+    catch (e) {
+      this.ok = false; this.mem = list;
+      if (!this.warned) { this.warned = true; toast('Storage unavailable — flights logged here won’t survive closing the app'); }
+    }
   },
 };
 
-/* ---------- live tracked flights (generated relative to now) ---------- */
+/* ---------- live tracked flights (schedule anchored to boot time) ---------- */
 
 function hourLabel(ts, off) {
   const d = new Date(ts + off * H);
@@ -1321,7 +1326,8 @@ function fmtDateFull(iso) {
   return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 function fmtDur(ms) {
-  const h = Math.floor(ms / H), m = Math.round((ms % H) / M);
+  let h = Math.floor(ms / H), m = Math.round((ms % H) / M);
+  if (m === 60) { h += 1; m = 0; } // carry rounded-up minutes
   return h > 0 ? `${h} h ${m} m` : `${m} min`;
 }
 
@@ -1364,6 +1370,11 @@ function gcPoint(f, t) {
 function gcArc(f, t0, t1, n = 48) {
   const pts = [];
   for (let i = 0; i <= n; i++) pts.push(gcPoint(f, t0 + (t1 - t0) * (i / n)));
+  // unwrap longitudes across the antimeridian so the polyline doesn't span the world
+  for (let i = 1; i < pts.length; i++) {
+    while (pts[i][1] - pts[i - 1][1] > 180) pts[i][1] -= 360;
+    while (pts[i][1] - pts[i - 1][1] < -180) pts[i][1] += 360;
+  }
   return pts;
 }
 function bearing(p1, p2) {
@@ -1631,6 +1642,7 @@ function openLog(id) {
   const num = f.number ? ' ' + f.number : '';
   const tag = `<span class="pill ${premium ? 'pill-inair' : 'pill-landed'}">${f.cabin.toUpperCase()}</span>`;
   const knownVehicle = f.aircraft.type && f.aircraft.type !== '—';
+  const dayMark = f.plusDays ? (f.plusDays > 0 ? ` +${f.plusDays}` : ` −${-f.plusDays}`) : '';
   showSheet(`
   <div class="sheet-grab"></div>
   <div class="sheet-head">
@@ -1660,7 +1672,7 @@ function openLog(id) {
     </div>
     <div class="info-card">
       <h4>Arrival · ${f.to}</h4>
-      <div class="info-row"><span class="k">Time</span><span class="v">${f.arrLocal}${f.plusDays ? ' +' + f.plusDays : ''}</span></div>
+      <div class="info-row"><span class="k">Time</span><span class="v">${f.arrLocal}${dayMark}</span></div>
       <div class="info-row"><span class="k">Duration</span><span class="v">${fmtDur(f.durMin * M)}</span></div>
     </div>
   </div>
@@ -1731,7 +1743,7 @@ function openAddForm() {
       airline: (AIRLINES[code] && AIRLINES[code].name) || code,
       from, to, depLocal,
       arrLocal: `${hh(Math.floor(arrMin / 60))}:${hh(arrMin % 60)}`,
-      plusDays: Math.max(0, Math.floor(total / 1440)),
+      plusDays: Math.floor(total / 1440),
       durMin, distanceKm: dist,
       delayMin: Number($('#ff-delay').value) || 0,
       aircraft: { type: $('#ff-ac').value.trim() || '—', reg: '—' },
@@ -2029,7 +2041,7 @@ renderFlights();
 renderPassport();
 
 setInterval(() => {
-  DATA = { flights: buildTracked() };
+  // DATA is built once at boot; re-render against the fixed schedule so flights progress
   renderFlights();
   if ($('#tab-map').classList.contains('active')) renderMap();
 }, 30e3);

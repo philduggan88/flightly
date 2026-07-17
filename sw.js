@@ -16,7 +16,9 @@ self.addEventListener('fetch', (e) => {
           caches.open(CACHE).then((c) => c.put(e.request, copy));
         }
         return res;
-      }).catch(() => hit);
+      }).catch(() => hit || new Response('Offline — Flightly needs one online visit to cache this.', {
+        status: 503, statusText: 'Offline', headers: { 'Content-Type': 'text/plain' },
+      }));
       return hit || net;
     })
   );
